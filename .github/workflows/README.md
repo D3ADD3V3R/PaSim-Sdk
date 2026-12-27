@@ -1,2 +1,3 @@
-# CI bootstrap
-Active CI checks template and Rust workspace when present. Verify runner architecture and action SHA pins before production. Enable frontend, engine, architecture, security, license, MCP, SDK compatibility, benchmark and release checks as implementation lands. Do not mark missing tests as passing product gates.
+# SDK CI
+
+The workflow builds this checkout independently on native Windows x64, Linux x64 and macOS ARM64. It checks formatting, Clippy, tests and Rustdoc with locked offline Cargo commands. The integration fixtures exercise the public source API and do not require a separate host application or any sibling checkout.

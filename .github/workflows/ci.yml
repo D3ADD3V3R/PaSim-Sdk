@@ -1,4 +1,4 @@
-name: Bootstrap CI
+name: PaSim SDK CI
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -7,21 +7,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-14]
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Check template files
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust and verify native host
         shell: bash
         run: |
-          test -f README.md
+          toolchain=$(python -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt --component clippy
+          rustc -Vv | grep -Fx 'host: ${{ matrix.target }}'
+      - name: Check standalone package
+        shell: bash
+        run: |
           test -f LICENSE
-          test -f AGENTS.md
-      - name: Rust checks when workspace exists
-        if: ${{ hashFiles('Cargo.toml') != '' }}
-        shell: bash
-        run: |
-          rustup component add rustfmt clippy
           cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          cargo build --locked --offline
+          cargo clippy --all-targets --locked --offline -- -D warnings
+          cargo test --locked --offline
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --offline
