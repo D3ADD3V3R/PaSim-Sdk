@@ -34,3 +34,8 @@ jobs:
           cargo clippy --all-targets --locked --offline -- -D warnings
           cargo test --locked --offline
           RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --offline
+      - name: Build and verify release mode
+        shell: bash
+        run: |
+          cargo build --release --locked --offline
+          cargo test --release --locked --offline
