@@ -1,0 +1,137 @@
+name: Coverage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Rust line coverage (Linux x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      percent: ${{ steps.summary.outputs.percent }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust and LLVM tools
+        run: |
+          toolchain=$(python -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          rustup toolchain install "$toolchain" --profile minimal --component llvm-tools-preview
+          rustc -Vv | grep -Fx 'host: x86_64-unknown-linux-gnu'
+      - name: Install coverage tool and fetch locked dependencies
+        run: |
+          cargo install cargo-llvm-cov --version '=0.9.4' --locked
+          cargo fetch --locked
+      - name: Run instrumented tests and generate reports
+        run: |
+          cargo llvm-cov --locked --offline --json --summary-only --output-path coverage.json
+          cargo llvm-cov report --locked --offline --html --output-dir coverage-html
+      - name: Record measured line coverage
+        id: summary
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path("coverage.json").read_text())
+          lines = report["data"][0]["totals"]["lines"]
+          total, covered = lines["count"], lines["covered"]
+          if not 0 <= covered <= total or total == 0:
+              raise SystemExit("Invalid or empty line coverage report")
+          percent = f"{100 * covered / total:.2f}"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"percent={percent}", file=out)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print("## Rust line coverage (Linux x64)", file=summary)
+              print(f"**{percent}%** ({covered}/{total} instrumentable lines)", file=summary)
+              print("Unit and integration tests; Rustdoc tests and dependencies excluded.", file=summary)
+          PY
+      - name: Retain coverage reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-coverage
+          path: |
+            coverage.json
+            coverage-html/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish latest main coverage badge
+    needs: measure
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: coverage-badge
+      cancel-in-progress: false
+    steps:
+      - name: Update badge on dedicated branch using GitHub API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINE_COVERAGE: ${{ needs.measure.outputs.percent }}
+        run: |
+          python - <<'PY'
+          import base64
+          import math
+          import os
+          import subprocess
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          revision = os.environ["GITHUB_SHA"]
+          branch = "coverage-badge"
+          percent = float(os.environ["LINE_COVERAGE"])
+          if not math.isfinite(percent) or not 0 <= percent <= 100:
+              raise SystemExit("Invalid coverage percentage")
+
+          def api(*args, check=True):
+              return subprocess.run(
+                  ["gh", "api", *args], check=check, text=True, capture_output=True
+              )
+
+          # Skip older runs instead of overwriting newer main-branch measurements.
+          current = api(f"repos/{repo}/git/ref/heads/main", "--jq", ".object.sha").stdout.strip()
+          if current != revision:
+              print("main advanced; skipping publication for this older revision")
+              raise SystemExit(0)
+
+          label = f"{percent:.2f}%"
+          color = "#218739" if percent >= 90 else "#a16b00" if percent >= 75 else "#ba462d"
+          badge = (
+              '<svg xmlns="http://www.w3.org/2000/svg" width="145" height="20" role="img">'
+              f'<title>Linux line coverage: {label}; commit {revision[:7]}</title>'
+              '<rect width="145" height="20" rx="3" fill="#555"/>'
+              f'<path fill="{color}" d="M92 0h50q3 0 3 3v14q0 3-3 3H92z"/>'
+              '<g fill="#fff" font-family="Verdana,Arial,sans-serif" font-size="11" text-anchor="middle">'
+              '<text x="46" y="14">line coverage</text>'
+              f'<text x="118.5" y="14">{label}</text></g></svg>'
+          )
+          # The publication job does not check out or execute any project code.
+          ref = api(f"repos/{repo}/git/ref/heads/{branch}", check=False)
+          if ref.returncode:
+              api(f"repos/{repo}/git/refs", "--method", "POST",
+                  "-f", f"ref=refs/heads/{branch}", "-f", f"sha={revision}")
+
+          endpoint = f"repos/{repo}/contents/coverage.svg"
+          old = api(f"{endpoint}?ref={branch}", "--jq", ".sha", check=False)
+          fields = [
+              "-f", f"branch={branch}",
+              "-f", f"message=Update coverage badge for {revision[:7]}",
+              "-f", "content=" + base64.b64encode(badge.encode()).decode("ascii"),
+          ]
+          if old.returncode == 0:
+              fields += ["-f", "sha=" + old.stdout.strip()]
+          api(endpoint, "--method", "PUT", *fields)
+          print(f"Published {label} from {revision[:7]} to {branch}")
+          PY
