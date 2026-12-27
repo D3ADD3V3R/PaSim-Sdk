@@ -1,0 +1,27 @@
+name: Bootstrap CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check template files
+        shell: bash
+        run: |
+          test -f README.md
+          test -f LICENSE
+          test -f AGENTS.md
+      - name: Rust checks when workspace exists
+        if: ${{ hashFiles('Cargo.toml') != '' }}
+        shell: bash
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
