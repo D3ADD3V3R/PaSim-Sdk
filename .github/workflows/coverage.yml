@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -12,7 +11,7 @@ permissions:
 
 jobs:
   measure:
-    name: Rust line coverage (Linux x64)
+    name: Rust line and diff coverage (Linux x64)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -21,6 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install pinned Rust and LLVM tools
         run: |
           toolchain=$(python -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
@@ -30,10 +30,13 @@ jobs:
         run: |
           cargo install cargo-llvm-cov --version '=0.9.4' --locked
           cargo fetch --locked
+      - name: Test the diff coverage checker
+        run: python -m unittest discover -s scripts -p 'test_diff_coverage.py' -v
       - name: Run instrumented tests and generate reports
         run: |
           cargo llvm-cov --locked --offline --json --summary-only --output-path coverage.json
           cargo llvm-cov report --locked --offline --html --output-dir coverage-html
+          cargo llvm-cov report --locked --offline --lcov --output-path coverage.lcov
       - name: Record measured line coverage
         id: summary
         run: |
@@ -61,9 +64,15 @@ jobs:
           name: rust-coverage
           path: |
             coverage.json
+            coverage.lcov
             coverage-html/
           if-no-files-found: error
           retention-days: 30
+      - name: Enforce minimum 80% changed-line coverage
+        if: github.event_name == 'pull_request'
+        env:
+          DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python scripts/check_diff_coverage.py --base "$DIFF_BASE" --lcov coverage.lcov
 
   publish:
     name: Publish latest main coverage badge
